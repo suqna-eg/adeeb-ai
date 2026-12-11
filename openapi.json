@@ -1,0 +1,235 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Adeeb AI - Local Agent API",
+    "version": "1.0.0",
+    "description": "API for driving the Adeeb AI local agent (the program running on the owner's Windows machine) from an external assistant such as ChatGPT. It answers three things only: is the machine connected, submit a task, and read the task result or a file it produced. Every call needs a bearer token that the owner stores on the server as EXT_API_TOKEN. The token value is never written in this document. Commands that look destructive are never executed automatically: they come back with status awaiting_approval and wait for the owner."
+  },
+  "servers": [
+    {
+      "url": "https://adeeb-ai.onrender.com",
+      "description": "Live server"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/ext/v1/agent": {
+      "get": {
+        "operationId": "getAgentStatus",
+        "summary": "Is the computer connected",
+        "description": "Tells whether the local agent is online right now. connected is true only when the agent sent a heartbeat in the last 45 seconds. age_seconds is how old the last heartbeat is.",
+        "responses": {
+          "200": {
+            "description": "Agent status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connected": { "type": "boolean" },
+                    "machine": { "type": ["string", "null"] },
+                    "version": { "type": ["string", "null"] },
+                    "last_seen": { "type": ["string", "null"] },
+                    "age_seconds": { "type": ["integer", "null"] }
+                  },
+                  "required": ["connected"]
+                }
+              }
+            }
+          },
+          "401": { "description": "Missing or wrong bearer token" },
+          "503": { "description": "Server has no EXT_API_TOKEN configured" }
+        }
+      }
+    },
+    "/ext/v1/tasks": {
+      "post": {
+        "operationId": "submitTask",
+        "summary": "Send a task to the agent",
+        "description": "Queues a shell command for the local agent to run on the owner's machine and returns at once with a task id. The agent reports its own output back through the same server. Commands that look destructive (delete, format, shutdown, registry edits, package installs, and similar) are not run: the response has status awaiting_approval and needs_approval true, and the task waits until the owner approves it.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "command": {
+                    "type": "string",
+                    "description": "The command to run on the owner's machine.",
+                    "maxLength": 2000
+                  },
+                  "need_approval": {
+                    "type": "boolean",
+                    "description": "Force the approval step even when the command looks harmless."
+                  }
+                },
+                "required": ["command"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Task accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "integer" },
+                    "status": { "type": "string", "enum": ["queued", "awaiting_approval"] },
+                    "needs_approval": { "type": "boolean" },
+                    "agent": { "type": ["string", "null"] }
+                  },
+                  "required": ["id", "status"]
+                }
+              }
+            }
+          },
+          "400": { "description": "command is empty" },
+          "401": { "description": "Missing or wrong bearer token" },
+          "409": { "description": "The agent is offline" },
+          "503": { "description": "Server has no EXT_API_TOKEN configured" }
+        }
+      },
+      "get": {
+        "operationId": "listTasks",
+        "summary": "Recent tasks",
+        "description": "The most recent tasks with their status and exit code, newest first. Use it to find the id of a task you already submitted.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tasks": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/TaskSummary" }
+                    }
+                  },
+                  "required": ["tasks"]
+                }
+              }
+            }
+          },
+          "401": { "description": "Missing or wrong bearer token" }
+        }
+      }
+    },
+    "/ext/v1/tasks/{id}": {
+      "get": {
+        "operationId": "getTask",
+        "summary": "Task status and output",
+        "description": "One task with its status, exit code and the text the command printed. Poll it until status is done, failed, stopped or canceled.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task detail",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskDetail" }
+              }
+            }
+          },
+          "401": { "description": "Missing or wrong bearer token" },
+          "404": { "description": "No task with that id" }
+        }
+      }
+    },
+    "/ext/v1/files/{id}": {
+      "get": {
+        "operationId": "getFile",
+        "summary": "A file the agent produced",
+        "description": "Returns a file the agent uploaded, base64 encoded, capped at 400000 base64 characters per call. The id comes from the task output or from the owner.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "integer" },
+                    "name": { "type": "string" },
+                    "size": { "type": "integer" },
+                    "created_at": { "type": "string" },
+                    "content_base64": { "type": "string" }
+                  },
+                  "required": ["id", "name", "size", "content_base64"]
+                }
+              }
+            }
+          },
+          "401": { "description": "Missing or wrong bearer token" },
+          "404": { "description": "No file with that id" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Bearer token. The value is the server environment variable EXT_API_TOKEN, which the owner sets in the Render dashboard and keeps out of this document. In ChatGPT, paste it in the Authentication field as: Bearer <token>, Auth Type: API Key."
+      }
+    },
+    "schemas": {
+      "TaskSummary": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "status": { "type": "string" },
+          "command": { "type": "string" },
+          "exit_code": { "type": ["integer", "null"] },
+          "created_at": { "type": ["string", "null"] },
+          "finished_at": { "type": ["string", "null"] }
+        }
+      },
+      "TaskDetail": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "status": { "type": "string", "description": "queued, running, awaiting_approval, done, failed, stopped or canceled" },
+          "command": { "type": "string" },
+          "exit_code": { "type": ["integer", "null"] },
+          "stdout": { "type": "string" },
+          "stderr": { "type": "string" },
+          "created_at": { "type": ["string", "null"] },
+          "started_at": { "type": ["string", "null"] },
+          "finished_at": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

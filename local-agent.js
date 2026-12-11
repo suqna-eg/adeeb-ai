@@ -7,7 +7,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const zlib = require('zlib');
 
-const VERSION = '1.10.0';
+const VERSION = '1.10.1';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -176,6 +176,7 @@ async function sendReport(connected) {
 // ===================== Computer Use (CU) — native Node, no PowerShell =====================
 const CU_DIR = path.join(DIR, '.cu');
 const CU_MAX_STEPS = Number(process.env.CU_MAX_STEPS || 22);
+const CU_MAX_MS = Number(process.env.CU_MAX_MS || 8 * 60 * 1000);
 const CU_DRY = process.env.CU_DRY === '1';
 const CU_PKGS = ['node-screenshots', '@nut-tree-fork/nut-js'];
 let cuLibs = null;
@@ -449,7 +450,12 @@ async function cuRun(goal) {
   const hist = [];
   const said = [];
   let lastShot = null;
+  const cuT0 = Date.now();
   for (let step = 1; step <= CU_MAX_STEPS; step++) {
+    if (Date.now() - cuT0 > CU_MAX_MS) {
+      if (lastShot) await cuSendShot(lastShot.file, 'وقفت: المهمة عدّت الوقت المسموح.');
+      return { stdout: said.join('\n'), stderr: 'المهمة طوّلت أكتر من ' + Math.round(CU_MAX_MS / 60000) + ' دقايق فوقفت لوحدها (خطوات: ' + (step - 1) + ')', code: 8 };
+    }
     const shot = await cuShot();
     if (shot.error) return { stdout: '', stderr: shot.error, code: 1 };
     lastShot = shot;
@@ -512,7 +518,7 @@ function run(task) {
     } catch (e) { log('tmp cmd failed: ' + e.message); }
   }
   return new Promise(resolve => {
-    execFile(shell, flag, { cwd: DIR, env: childEnv(), timeout: 900000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(shell, flag, { cwd: DIR, env: childEnv(), timeout: 600000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
       resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') + (err && err.killed ? '\n(timeout)' : ''), code: err ? (err.code || 1) : 0 });
     });
   });
@@ -968,10 +974,97 @@ async function post(p, body) {
   return r.json();
 }
 
+async function handleTask(task) {
+  try {
+    await runTaskBody(task);
+  } catch (e) {
+    log('task ' + (task && task.id) + ' crashed: ' + String((e && e.message) || e));
+    try { await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الوكيل وقع وهو بينفذ الأمر: ' + String((e && e.message) || e).slice(0, 200), exit_code: 1, hostname: os.hostname() }); } catch (e2) {}
+  }
+}
+
+async function runTaskBody(task) {
+    const tc = String(task.command).trim();
+    if (tc.startsWith('@sendfile ')) {
+      try {
+        const out = await sendFile(tc.slice(10).trim());
+        await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+      } catch (e) {
+        log('sendfile crashed: ' + e.message);
+        try { await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'إرسال الملف فشل: ' + String(e.message || e).slice(0, 200), exit_code: 1, hostname: os.hostname() }); } catch (e2) {}
+      }
+      return;
+    }
+    if (false) {
+      const out = await sendFile(tc.slice(10).trim());
+      await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+    } else if (tc.startsWith('@putfile ')) {
+      const rest = tc.slice(9).trim();
+      const sp = rest.indexOf(' ');
+      const fid = sp > 0 ? rest.slice(0, sp) : rest;
+      const nm = sp > 0 ? rest.slice(sp + 1) : '';
+      const out = await getFile(fid, nm);
+      await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+    } else if (tc === '@self' || tc === 'self' || tc === '/self' || tc === 'self@') {
+      let txt = '';
+      try { txt = selfInfo(); } catch (e) { txt = 'SELF FAILED: ' + e.message; }
+      await post('/api/agent/result', { id: task.id, stdout: txt, stderr: '', exit_code: 0, hostname: os.hostname() });
+    } else if (tc === '@diag-android') {
+      let txt = '';
+      try { txt = diagAndroid(); } catch (e) { txt = 'DIAG FAILED: ' + e.message; }
+      await post('/api/agent/result', { id: task.id, stdout: txt.slice(0, 7000), stderr: '', exit_code: 0, hostname: os.hostname() });
+    } else if (tc.startsWith('@build ')) {
+      const restB = tc.slice(7).trim().split(/\s+/);
+      const out = await buildExe(restB[0], restB[1]);
+      await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+    } else if (tc === '@cushot') {
+      const sh = await cuShot();
+      if (sh.error) await post('/api/agent/result', { id: task.id, stdout: '', stderr: sh.error, exit_code: 1, hostname: os.hostname() });
+      else {
+        const sent = await cuSendShot(sh.file, 'سكرين شوت من جهازك — ' + sh.sw + '×' + sh.sh);
+        await post('/api/agent/result', { id: task.id, stdout: 'صورة الشاشة اتاخدت (' + sh.bytes + ' بايت، ' + sh.sw + '×' + sh.sh + ')' + (sent ? ' واتبعتت على تيليجرام.' : ' بس الإرسال فشل.') + '\nالنافذة اللي في المقدمة: ' + (sh.title || 'مش معروفة'), stderr: '', exit_code: 0, hostname: os.hostname() });
+      }
+    } else if (tc.startsWith('@cu ')) {
+      let out;
+      try { out = await cuRun(tc.slice(4).trim()); } catch (e) { out = { stdout: '', stderr: 'CU crashed: ' + String(e && e.message || e).slice(0, 300), code: 1 }; }
+      await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+    } else if (tc.startsWith('@gui ')) {
+      const out = await launchGui(tc.slice(5).trim());
+      await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+    } else if (tc === '@report') {
+      await sendReport(true);
+      await post('/api/agent/result', { id: task.id, stdout: 'تقرير الجهاز اتبعت في الشات.', stderr: '', exit_code: 0, hostname: os.hostname() });
+    } else {
+      console.log('task ' + task.id + ': ' + String(task.command).replace(/[^\x20-\x7E]/g, '?'));
+      if (!inside('.')) throw new Error('jail');
+      const out = await run(task);
+      if (out.media) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الملف ده صورة/فيديو بره مجلد العمل: ' + out.media + '\nمش هيتم أي لمس ليه (فتح/قراءة/تعديل/حذف/نقل/إرسال) غير بموافقتك الصريحة للملف ده بالذات. اكتب: /approve ' + task.id, exit_code: 5, hostname: os.hostname() });
+      else if (out.jail) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'مرفوض: ' + out.jail + ' - الشغل مسموح جوه مجلد Instinct Workspace بس.', exit_code: 4, hostname: os.hostname() });
+      else if (out.refused) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الأمر ده محتاج موافقة من الشات قبل التنفيذ.', exit_code: 3, hostname: os.hostname() });
+      else await post('/api/agent/result', { id: task.id, stdout: out.stdout, stderr: out.stderr, exit_code: out.code, hostname: os.hostname() });
+    }
+}
+
+function spawnWorker(task) {
+  const payload = Buffer.from(JSON.stringify(task), 'utf8').toString('base64');
+  const parentArgs = process.argv.slice(2).filter(a => a !== '--task');
+  const child = require('child_process').spawn(process.execPath, [__filename, '--task', payload].concat(parentArgs), { detached: true, stdio: 'ignore', windowsHide: true, cwd: __dirname });
+  child.unref();
+  log('worker started for task ' + task.id + ' pid=' + child.pid);
+}
+
 process.on('unhandledRejection', (e) => { try { log('unhandled rejection: ' + String((e && e.message) || e)); } catch (x) {} });
 process.on('uncaughtException', (e) => { try { log('uncaught: ' + String((e && e.message) || e)); } catch (x) {} });
 
 (async () => {
+  if (process.argv[2] === '--task') {
+    let task = null;
+    try { task = JSON.parse(Buffer.from(process.argv[3] || '', 'base64').toString('utf8')); } catch (e) { task = null; }
+    if (!task) { log('worker got no task'); process.exit(2); }
+    setTimeout(() => { try { log('worker hard timeout task ' + task.id); } catch (e) {} process.exit(3); }, 11 * 60 * 1000).unref();
+    try { await handleTask(task); } catch (e) { log('worker failed: ' + String((e && e.message) || e)); }
+    process.exit(0);
+  }
   try { process.title = 'Instinct Local Agent'; } catch (e) {}
   console.log('Instinct Local Agent ' + VERSION + ' - workspace: ' + DIR);
   log('start pid=' + process.pid + ' dir=' + DIR);
@@ -992,67 +1085,7 @@ process.on('uncaughtException', (e) => { try { log('uncaught: ' + String((e && e
         const h = reportHash();
         if (h !== lastHash) await sendReport(true);
       }
-      if (task) {
-        const tc = String(task.command).trim();
-        if (tc.startsWith('@sendfile ')) {
-          try {
-            const out = await sendFile(tc.slice(10).trim());
-            await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
-          } catch (e) {
-            log('sendfile crashed: ' + e.message);
-            try { await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'إرسال الملف فشل: ' + String(e.message || e).slice(0, 200), exit_code: 1, hostname: os.hostname() }); } catch (e2) {}
-          }
-          continue;
-        }
-        if (false) {
-          const out = await sendFile(tc.slice(10).trim());
-          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
-        } else if (tc.startsWith('@putfile ')) {
-          const rest = tc.slice(9).trim();
-          const sp = rest.indexOf(' ');
-          const fid = sp > 0 ? rest.slice(0, sp) : rest;
-          const nm = sp > 0 ? rest.slice(sp + 1) : '';
-          const out = await getFile(fid, nm);
-          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
-        } else if (tc === '@self' || tc === 'self' || tc === '/self' || tc === 'self@') {
-          let txt = '';
-          try { txt = selfInfo(); } catch (e) { txt = 'SELF FAILED: ' + e.message; }
-          await post('/api/agent/result', { id: task.id, stdout: txt, stderr: '', exit_code: 0, hostname: os.hostname() });
-        } else if (tc === '@diag-android') {
-          let txt = '';
-          try { txt = diagAndroid(); } catch (e) { txt = 'DIAG FAILED: ' + e.message; }
-          await post('/api/agent/result', { id: task.id, stdout: txt.slice(0, 7000), stderr: '', exit_code: 0, hostname: os.hostname() });
-        } else if (tc.startsWith('@build ')) {
-          const restB = tc.slice(7).trim().split(/\s+/);
-          const out = await buildExe(restB[0], restB[1]);
-          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
-        } else if (tc === '@cushot') {
-          const sh = await cuShot();
-          if (sh.error) await post('/api/agent/result', { id: task.id, stdout: '', stderr: sh.error, exit_code: 1, hostname: os.hostname() });
-          else {
-            const sent = await cuSendShot(sh.file, 'سكرين شوت من جهازك — ' + sh.sw + '×' + sh.sh);
-            await post('/api/agent/result', { id: task.id, stdout: 'صورة الشاشة اتاخدت (' + sh.bytes + ' بايت، ' + sh.sw + '×' + sh.sh + ')' + (sent ? ' واتبعتت على تيليجرام.' : ' بس الإرسال فشل.') + '\nالنافذة اللي في المقدمة: ' + (sh.title || 'مش معروفة'), stderr: '', exit_code: 0, hostname: os.hostname() });
-          }
-        } else if (tc.startsWith('@cu ')) {
-          let out;
-          try { out = await cuRun(tc.slice(4).trim()); } catch (e) { out = { stdout: '', stderr: 'CU crashed: ' + String(e && e.message || e).slice(0, 300), code: 1 }; }
-          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
-        } else if (tc.startsWith('@gui ')) {
-          const out = await launchGui(tc.slice(5).trim());
-          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
-        } else if (tc === '@report') {
-          await sendReport(true);
-          await post('/api/agent/result', { id: task.id, stdout: 'تقرير الجهاز اتبعت في الشات.', stderr: '', exit_code: 0, hostname: os.hostname() });
-        } else {
-          console.log('task ' + task.id + ': ' + String(task.command).replace(/[^\x20-\x7E]/g, '?'));
-          if (!inside('.')) throw new Error('jail');
-          const out = await run(task);
-          if (out.media) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الملف ده صورة/فيديو بره مجلد العمل: ' + out.media + '\nمش هيتم أي لمس ليه (فتح/قراءة/تعديل/حذف/نقل/إرسال) غير بموافقتك الصريحة للملف ده بالذات. اكتب: /approve ' + task.id, exit_code: 5, hostname: os.hostname() });
-          else if (out.jail) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'مرفوض: ' + out.jail + ' - الشغل مسموح جوه مجلد Instinct Workspace بس.', exit_code: 4, hostname: os.hostname() });
-          else if (out.refused) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الأمر ده محتاج موافقة من الشات قبل التنفيذ.', exit_code: 3, hostname: os.hostname() });
-          else await post('/api/agent/result', { id: task.id, stdout: out.stdout, stderr: out.stderr, exit_code: out.code, hostname: os.hostname() });
-        }
-      }
+      if (task) { try { spawnWorker(task); } catch (e) { log('spawn worker failed: ' + e.message); } }
     } catch (e) {
       console.error('agent loop ' + e.message);
       log('loop error: ' + e.message);

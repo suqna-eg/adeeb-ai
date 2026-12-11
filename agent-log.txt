@@ -1,0 +1,4 @@
+2026-12-11T23:18:38.392Z task 0 crashed: /api/agent/result 401
+2026-12-11T23:18:41.292Z start pid=1039 dir=/tmp/wtest2
+2026-12-11T23:18:41.952Z loop error: /api/agent/poll 401
+2026-12-11T23:18:47.250Z loop error: /api/agent/poll 401
