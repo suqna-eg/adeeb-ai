@@ -18,6 +18,11 @@ const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('he
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL && !/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : false,
+  max: Number(process.env.PG_POOL_MAX || 12),
+  connectionTimeoutMillis: Number(process.env.PG_CONNECT_TIMEOUT_MS || 8000),
+  idleTimeoutMillis: Number(process.env.PG_IDLE_TIMEOUT_MS || 30000),
+  statement_timeout: Number(process.env.PG_STATEMENT_TIMEOUT_MS || 60000),
+  query_timeout: Number(process.env.PG_QUERY_TIMEOUT_MS || 65000),
 });
 const BOT_STYLE_OFF = process.env.BOT_STYLE_OFF === '1';
 const IMG_HINT = 'قدرة الصور شغالة وبتتنفذ لوحدها: لو المستخدم طلب رسم أو تصميم صورة، الخدمة بتعمل الصورة وتبعتها. ممنوع تماماً تقول إنك مش قادر تعمل صور أو إنك مش بتولّد صور أو تعتذر عن كده؛ لو الطلب وصلك في الشات ارد بجملة قصيرة إن الصورة جاية واطلب وصف أدق لو محتاج.';
