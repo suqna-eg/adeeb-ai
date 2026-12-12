@@ -22,6 +22,8 @@ module.exports = function registerAgent(app, deps) {
     CREATE TABLE IF NOT EXISTS agent_asks (
       id SERIAL PRIMARY KEY, agent_id INT, chat_id TEXT, text TEXT, kind TEXT,
       status TEXT NOT NULL DEFAULT 'pending', created_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS agent_chunks (
+      id TEXT, agent_id INT, idx INT, name TEXT, bytes BYTEA, PRIMARY KEY (id, idx));
     CREATE TABLE IF NOT EXISTS agent_reports (
       id SERIAL PRIMARY KEY, agent_id INT REFERENCES agents(id) ON DELETE CASCADE,
       machine TEXT, report TEXT NOT NULL, delivered BOOLEAN NOT NULL DEFAULT false,
@@ -115,8 +117,21 @@ module.exports = function registerAgent(app, deps) {
   app.post('/api/agent/poll', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
     await ready;
-    const r = await pool.query("UPDATE agent_tasks SET status='running', started_at=now() WHERE id=(SELECT id FROM agent_tasks WHERE agent_id=$1 AND status='queued' ORDER BY id LIMIT 1) RETURNING id,chat_id,command,approved", [a.id]);
-    res.json({ task: r.rows[0] || null });
+    let client = null;
+    try {
+      client = await pool.connect();
+      await client.query('BEGIN');
+      await client.query("SET LOCAL statement_timeout = '4000'");
+      const r = await client.query("UPDATE agent_tasks SET status='running', started_at=now() WHERE id=(SELECT id FROM agent_tasks WHERE agent_id=$1 AND status='queued' ORDER BY id LIMIT 1) RETURNING id,chat_id,command,approved", [a.id]);
+      await client.query('COMMIT');
+      return res.json({ task: r.rows[0] || null });
+    } catch (e) {
+      try { if (client) await client.query('ROLLBACK'); } catch (x) {}
+      console.error('poll failed', e && e.message);
+      return res.status(503).json({ error: 'poll busy, retry', detail: String((e && e.message) || e).slice(0, 120) });
+    } finally {
+      if (client) client.release();
+    }
   });
   app.post('/api/agent/result', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
@@ -331,7 +346,6 @@ module.exports = function registerAgent(app, deps) {
     const total = Number(b.total);
     const b64 = String(b.content_base64 || '');
     if (!id || !b64 || !(idx >= 0) || !(total > 0)) return res.status(400).json({ error: 'bad input' });
-    await pool.query('CREATE TABLE IF NOT EXISTS agent_chunks (id TEXT, agent_id INT, idx INT, name TEXT, bytes BYTEA, PRIMARY KEY (id, idx))');
     await pool.query('INSERT INTO agent_chunks(id,agent_id,idx,name,bytes) VALUES($1,$2,$3,$4,$5) ON CONFLICT (id,idx) DO UPDATE SET bytes=EXCLUDED.bytes', [id, a.id, idx, String(b.name || 'file.bin').slice(0, 120), Buffer.from(b64, 'base64')]);
     return res.json({ ok: true, id: id, index: idx, total: total });
   });
