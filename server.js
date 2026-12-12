@@ -2663,8 +2663,16 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   }
   let agentOnlineNow = null;
   try { agentOnlineNow = await agentBridge.online(String(uid)); } catch (e) { agentOnlineNow = null; }
+  const DEVICE_ASK_RE = /(جهاز[ىي]|على الجهاز|جوه الجهاز|الاله الحاسبه|الآلة الحاسبة|الحاسبة|الحاسبه|المفكرة|اللعبة|افتحلى|افتح لي|شغللى|شغل لي|نفذ|نفّذ|ثبت|سطّب|برنامج|سكرين شوت|اسكرين|الطابعه|الطابعة|الكاميرا|الواى فاى|الواي فاي|كروم|اكسل|وورد|الرسام|notepad|calculator|calc\.exe|cmd|powershell|terminal|سطح المكتب|desktop)/i;
+  const deviceAsk = DEVICE_ASK_RE.test(String(text || ''));
+  const OFFLINE_DEVICE_MSG = 'جهازك مش متصل دلوقتي، افتح برنامج الوكيل وأنا أنفذ على طول';
+  if (!agentOnlineNow && deviceAsk) {
+    try { await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', OFFLINE_DEVICE_MSG]); } catch (e) {}
+    return send(uid, OFFLINE_DEVICE_MSG);
+  }
   const AGENT_ONLINE_RULE = agentOnlineNow ? ' [قاعدة ملزمة: فيه وكيل متصل بجهاز المستخدم دلوقتي. ممنوع تماماً تكتب أي كود في الرد، وممنوع أي بلوك كود أو سطر أوامر أو سكربت، وممنوع تقول له يفتح محرر أو Terminal أو ينفذ حاجة بنفسه، وممنوع أي أقسام تعليمية تشرح الكود خطوة بخطوة. الرد يكون: إيه اللي اتعمل على جهازه، اسم الملف ومساره لو فيه ملف، والنتيجة الحقيقية اللي رجعت من جهازه، وجملة واحدة بس معناها. لو طلب يشوف الكود صراحةً ساعتها بس اكتبه. وممنوع تماماً تكتب أي جملة بتقول إنك نفذت أو بنيت أو أنشأت أو جمعت ملف أو EXE أو شغلت برنامج على جهازه، وممنوع "تم بنجاح" أو "جاهز للاستخدام"؛ أي تنفيذ حقيقي بييجي كنتيجة من الوكيل في رسالة منفصلة فيها الأمر والمخرَج، ومش من كلامك.]' : '';
-  const sysPrompt = AGENTS[u.agent].sys + ' ' + CHAT_STYLE + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة: يفضّل إنه يستخدم مصادر قرأها فعلاً، لكن ما يكتبش أي كلام عن إنه شال لينك أو إن اللينك غير مؤكد.' + AGENT_ONLINE_RULE;
+  const AGENT_OFFLINE_RULE = agentOnlineNow ? '' : ' [قاعدة ملزمة: وكيل جهاز المستخدم مش متصل دلوقتي. ممنوع تماماً تقول إنك فتحت أو شغلت أو نفذت أي حاجة على جهازه. أي طلب محتاج جهازه (فتح برنامج، تشغيل أمر، ملف على الجهاز، سكرين شوت، تحكم في الشاشة) ردّك يكون الجملة دي بالحرف من غير أي زيادة: «جهازك مش متصل دلوقتي، افتح برنامج الوكيل وأنا أنفذ على طول».]';
+  const sysPrompt = AGENTS[u.agent].sys + ' ' + CHAT_STYLE + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة: يفضّل إنه يستخدم مصادر قرأها فعلاً، لكن ما يكتبش أي كلام عن إنه شال لينك أو إن اللينك غير مؤكد.' + AGENT_ONLINE_RULE + AGENT_OFFLINE_RULE;
   const chosen = (u.model || '').trim();
   let reply, modelNote = '';
   try {
@@ -2681,6 +2689,10 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   } catch (e) {
     console.error('chat', e.status, e.message);
     return send(uid, e.status === 429 ? 'جوجل وصل حده المسموح دلوقتي، ومش هرد بموديل أضعف. جرب بعد شوية.' : 'جوجل مشغول دلوقتي ومش هرد بموديل أضعف عشان ما أقولش حاجة مش حقيقية. جرب تاني بعد لحظة.');
+  }
+  if (!reply || !String(reply).trim()) {
+    console.log('empty model reply', uid, deviceAsk ? 'device-ask' : 'chat');
+    reply = deviceAsk ? OFFLINE_DEVICE_MSG : 'معلش، ماقدرتش أجهز رد دلوقتي. جرب تاني بعد لحظة.';
   }
   if (modelNote) reply = modelNote + reply;
   if (channel === 'tg' && reply) reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL) + (lastKeyUsed ? ' — مفتاح ' + lastKeyUsed : '');
